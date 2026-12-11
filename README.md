@@ -31,3 +31,28 @@ lance.exe --selftest C:\caminho\pasta
 O selftest grava a tela real por ~13 s sem abrir janela e salva 3 clipes seguidos. Ele confere duração, emenda exata, keyframe no início, áudio, frames perdidos e CPU. O log fica em `selftest.log`.
 
 Medido em 2026-12-06 (RTX 3090, 1080p60, com Minecraft rodando): 0 frames perdidos, CPU ~4% de um núcleo (0,15% do PC), conversão 0,007 ms/frame, 8–12 Mbps em jogo, atalho → clipe pronto em ~70–90 ms.
+
+## Linux (Ubuntu 24.04 + GNOME) — em teste
+Baixe o `lance-<versão>-linux-x64.tar.gz` do release, extraia e rode `./install.sh`. Ele instala as bibliotecas que faltarem, copia o Lance pra `~/.local/bin` e abre.
+
+- **Captura:** pelo portal de compartilhamento de tela do GNOME (PipeWire). Na primeira vez o GNOME pergunta qual monitor; a escolha fica lembrada. Enquanto grava aparece o aviso de compartilhamento na barra de cima, isso é do GNOME.
+- **Encoder:** NVENC, carregado do driver NVIDIA proprietário.
+- **Som:** a saída padrão do PipeWire (segue a troca de fone/caixa). AAC 192 kbps.
+- **Atalho:** o Lance cria um atalho do GNOME (Configurações → Teclado → Atalhos personalizados) que roda `lance --clip`. Mude o atalho no `lance.ini` e recarregue.
+- **Pasta por jogo:** o Wayland não diz a nenhum app qual janela está em foco, então o Lance instala uma extensãozinha do GNOME (`lance-focus@guilhermefelipetto`) que só responde isso. Ela carrega depois de sair e entrar na sessão uma vez; até lá os clipes vão pra `Outros`. Jogos da Steam (Proton) usam o nome do jogo na Steam.
+- **Configuração e log:** `~/.config/lance/lance.ini` e `~/.config/lance/lance.log`. Clipes em `~/Vídeos/Lance` (a pasta de vídeos do sistema).
+- **Iniciar com o sistema:** no menu do ícone.
+- Ainda não tem: `altura` (o vídeo sai na resolução do monitor).
+
+Build no Linux:
+```
+sudo apt install build-essential cmake pkg-config libpipewire-0.3-dev libgtk-3-dev \
+  libayatana-appindicator3-dev libavcodec-dev libavformat-dev libavutil-dev libffmpeg-nvenc-dev
+cmake -B build && cmake --build build -j
+./build/lance --selftest /tmp/lance-teste
+```
+
+## Organização do código
+- `src/core`: a parte comum (buffer, clipes emendados, configuração, nomes de pasta, faixa de áudio, selftest). C++20 puro.
+- `src/win`: Windows (Desktop Duplication, Media Foundation, WASAPI, bandeja).
+- `src/linux`: Linux (portal + PipeWire, NVENC, libavcodec/libavformat, AppIndicator, atalho e extensão do GNOME).

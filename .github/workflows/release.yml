@@ -1,4 +1,4 @@
-# Builds lance.exe and publishes a GitHub release.
+# Builds Lance for Windows and Linux and publishes a GitHub release with both.
 # Runs when a tag like v1.0.0 is pushed, or by hand (Actions > release > Run workflow) with a tag name.
 name: release
 
@@ -14,34 +14,75 @@ on:
 permissions:
   contents: write
 
+env:
+  TAG: ${{ github.event.inputs.tag || github.ref_name }}
+
 jobs:
-  release:
+  windows:
     runs-on: windows-latest
-    env:
-      TAG: ${{ github.event.inputs.tag || github.ref_name }}
     steps:
       - uses: actions/checkout@v4
-
       - name: Build
         shell: cmd
         run: call build.bat
-
       - name: Package
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force dist/lance | Out-Null
           Copy-Item lance.exe, README.md, LICENSE dist/lance/
           Compress-Archive -Path dist/lance/* -DestinationPath "dist/lance-$env:TAG-win64.zip"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows
+          path: dist/*.zip
 
+  linux:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Dependencies
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq build-essential cmake pkg-config libpipewire-0.3-dev libgtk-3-dev \
+            libayatana-appindicator3-dev libavcodec-dev libavformat-dev libavutil-dev libffmpeg-nvenc-dev
+      - name: Build
+        run: |
+          cmake -B build -DCMAKE_BUILD_TYPE=Release
+          cmake --build build -j 4
+          strip build/lance
+      - name: Package
+        run: |
+          d=dist/lance-$TAG-linux-x64
+          mkdir -p $d
+          cp build/lance README.md LICENSE packaging/linux/install.sh $d/
+          chmod +x $d/install.sh $d/lance
+          tar -C dist -czf dist/lance-$TAG-linux-x64.tar.gz lance-$TAG-linux-x64
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux
+          path: dist/*.tar.gz
+
+  publish:
+    needs: [windows, linux]
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
       - name: Release
-        shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          $notes = @"
-          Baixe o ``lance-$env:TAG-win64.zip``, extraia numa pasta e abra o ``lance.exe``.
-          O ``lance.ini`` é criado na primeira execução, ao lado do exe. Veja o README para configurar.
+          cat > notes.md <<EOF
+          **Windows:** baixe o \`lance-$TAG-win64.zip\`, extraia numa pasta e abra o \`lance.exe\`.
+          O \`lance.ini\` é criado na primeira execução, ao lado do exe.
 
-          Requer Windows 10/11 e placa de vídeo com encoder H.264 de hardware (testado com NVIDIA/NVENC).
-          "@
-          gh release create $env:TAG "dist/lance-$env:TAG-win64.zip" --title "Lance $env:TAG" --notes $notes --target $env:GITHUB_SHA
+          **Linux (Ubuntu 24.04 + GNOME):** baixe o \`lance-$TAG-linux-x64.tar.gz\`, extraia e rode \`./install.sh\`.
+          Na primeira vez o GNOME pergunta qual tela compartilhar. A configuração fica em \`~/.config/lance/lance.ini\`.
+
+          Requer placa NVIDIA (NVENC). No Windows outras placas com encoder H.264 de hardware também devem funcionar.
+          EOF
+          pre=""
+          case "$TAG" in *-*) pre="--prerelease" ;; esac   # v1.1.0-beta.1 = test build
+          gh release create "$TAG" dist/* --repo "$GITHUB_REPOSITORY" --title "Lance $TAG" --notes-file notes.md --target "$GITHUB_SHA" $pre

@@ -314,7 +314,7 @@ int main(int argc, char** argv) {
     }
     if (int fd = connectRunning(); fd >= 0) {
         close(fd);
-        notify("Lance", "O Lance j\xC3\xA1 est\xC3\xA1 rodando (\xC3\xADcone na barra de cima).");
+        notify("Lance", "O Lance j\xC3\xA1 est\xC3\xA1 rodando (\xC3\xAD" "cone na barra de cima).");
         return 0;
     }
     gtk_init(&argc, &argv);

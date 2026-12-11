@@ -68,11 +68,11 @@ bool ScreenCast::request(const char* method, GVariant* params, const std::string
     } else {
         g_variant_unref(ret);
         double until = nowSec() + timeoutSec;
-        while (!w.done && nowSec() < until) {
+        while (!w.done && nowSec() < until && !stopped()) {
             while (g_main_context_iteration(ctx, FALSE)) {}
             if (!w.done) g_usleep(5000);
         }
-        if (!w.done) { err = std::string("portal ") + method + ": sem resposta"; ok = false; }
+        if (!w.done) { err = std::string("portal ") + method + (stopped() ? ": cancelado" : ": sem resposta"); ok = false; }
     }
     g_dbus_connection_signal_unsubscribe(bus, sub);
     g_main_context_pop_thread_default(ctx);
@@ -82,7 +82,8 @@ bool ScreenCast::request(const char* method, GVariant* params, const std::string
     return ok;
 }
 
-bool ScreenCast::start(bool showCursor, Result& r, std::string& err) {
+bool ScreenCast::start(bool showCursor, const std::atomic<bool>* keepGoing_, Result& r, std::string& err) {
+    keepGoing = keepGoing_;
     GError* e = nullptr;
     bus = g_bus_get_sync(G_BUS_TYPE_SESSION, nullptr, &e);
     if (!bus) {

@@ -8,6 +8,7 @@
 #include <libayatana-appindicator/app-indicator.h>
 #include <sys/socket.h>
 #include <cerrno>
+#include <csignal>
 #include <sys/un.h>
 #include <unistd.h>
 
@@ -333,6 +334,9 @@ int main(int argc, char** argv) {
     buildTray();
     startRecording();
     g_timeout_add(2000, updateStatus, nullptr);
+    // Logout / kill: leave like "Sair" (stops the capture, removes the socket).
+    for (int sig : {SIGTERM, SIGINT, SIGHUP})
+        g_unix_signal_add(sig, +[](gpointer) -> gboolean { gtk_main_quit(); return G_SOURCE_REMOVE; }, nullptr);
     gtk_main();
     app.rec.stop();
     if (app.sock >= 0) {

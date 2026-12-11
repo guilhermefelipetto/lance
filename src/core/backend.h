@@ -25,6 +25,9 @@ struct VideoStats {
 class VideoSource {
 public:
     virtual ~VideoSource() = default;
+    // Set by the recorder before open(): false = stop asked. A source that can block for long inside open()
+    // (Linux: waiting for the user in the screen-sharing dialog) checks it and gives up.
+    const std::atomic<bool>* keepGoing = nullptr;
     virtual bool open(const Config& cfg, VideoInfo& info, std::string& err) = 0;
     // Asked right before a frame goes into the encoder: true = that frame must be a keyframe.
     using KeyQuery = std::function<bool(long long pts)>;

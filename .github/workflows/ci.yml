@@ -28,10 +28,10 @@ jobs:
         run: |
           cmake -B build -DCMAKE_BUILD_TYPE=Release > /dev/null
           set +e
-          cmake --build build -j 4 2>&1 | tee build.log
+          cmake --build build -j 4 -- -k 2>&1 | tee build.log
           rc=${PIPESTATUS[0]}
           # compiler errors as annotations (readable on the run page and through the API)
-          grep -E "^[^ ]+:[0-9]+:[0-9]+: (fatal )?error:" build.log | head -40 | \
+          grep -E "^[^ ]+:[0-9]+:[0-9]+: (fatal )?error:" build.log | head -50 | \
             sed -E 's#^/home/runner/work/[^/]+/[^/]+/##; s#^([^:]+):([0-9]+):([0-9]+): (fatal )?error: (.*)#::error file=\1,line=\2,col=\3::\5#'
           grep -E "undefined reference" build.log | head -10 | sed -E 's#^(.*)$#::error::\1#'
           exit $rc

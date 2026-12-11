@@ -13,16 +13,16 @@ const char* kUuid = "lance-focus@guilhermefelipetto";
 const char* kObj = "/io/github/guilhermefelipetto/LanceFocus";
 const char* kIface = "io.github.guilhermefelipetto.LanceFocus";
 
-const char* kMetadata = R"({
+const char* kMetadata = R"json({
   "uuid": "lance-focus@guilhermefelipetto",
   "name": "Lance (app em foco)",
   "description": "Diz ao Lance qual app esta em foco, pra separar os clipes por jogo.",
   "shell-version": ["45", "46", "47", "48", "49"],
   "version": 1
 }
-)";
+)json";
 
-const char* kExtension = R"(import Gio from 'gi://Gio';
+const char* kExtension = R"js(import Gio from 'gi://Gio';
 import {Extension} from 'resource:///org/gnome/shell/extensions/extension.js';
 
 const IFACE = `<node>
@@ -53,7 +53,7 @@ export default class LanceFocus extends Extension {
         return [w.get_wm_class() ?? '', w.get_title() ?? '', w.get_pid() ?? 0];
     }
 }
-)";
+)js";
 
 std::string extDir() { return homeDir() + "/.local/share/gnome-shell/extensions/" + kUuid; }
 

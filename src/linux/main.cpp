@@ -7,6 +7,7 @@
 #include <glib-unix.h>
 #include <libayatana-appindicator/app-indicator.h>
 #include <sys/socket.h>
+#include <cerrno>
 #include <sys/un.h>
 #include <unistd.h>
 

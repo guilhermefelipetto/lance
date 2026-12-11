@@ -2,6 +2,7 @@
 #include <fstream>
 #include <sstream>
 
+#ifdef _WIN32
 static const char* kDefault =
     "# Lance - configuracao\n"
     "# Depois de mudar, use \"Recarregar configuracao\" no menu do icone da bandeja.\n"
@@ -57,6 +58,50 @@ static const char* kDefault =
     "risk of rain 2=Risk of Rain 2\n"
     "musedash=Muse Dash\n"
     "explorer=Desktop\n";
+#else
+static const char* kDefault =
+    "# Lance - configuracao\n"
+    "# Depois de mudar, use \"Recarregar configuracao\" no menu do icone da bandeja.\n"
+    "# (recarregar reinicia a captura: o que estava guardado no buffer se perde)\n"
+    "\n"
+    "# atalho pra salvar o clipe (vira um atalho do GNOME). Ex.: alt+z, ctrl+shift+f9, f10\n"
+    "atalho=alt+z\n"
+    "\n"
+    "# quantos minutos ficam guardados. O clipe pega isso, ou so o que veio depois do ultimo clipe.\n"
+    "minutos=5\n"
+    "\n"
+    "fps=60\n"
+    "\n"
+    "# qualidade constante do encoder da placa (1-100). Mais alto = mais bonito e arquivo maior.\n"
+    "qualidade=70\n"
+    "\n"
+    "# teto de bitrate (Mbps) nas cenas pesadas. 0 = automatico\n"
+    "teto_mbps=0\n"
+    "\n"
+    "# pasta base dos clipes (vazio = ~/Videos/Lance). Dentro dela fica uma pasta por jogo/app.\n"
+    "pasta=\n"
+    "\n"
+    "# 1 = grava o som do PC\n"
+    "audio=1\n"
+    "\n"
+    "# 1 = mostra o cursor do mouse no video, 0 = esconde\n"
+    "cursor=1\n"
+    "\n"
+    "# 1 = toca um bipe quando o clipe salva\n"
+    "som=1\n"
+    "\n"
+    "[pastas]\n"
+    "# executavel (sem .exe, minusculo) = nome da pasta. Jogos do Proton usam o nome do .exe do Windows.\n"
+    "# App que nao esta aqui usa o nome do jogo na Steam ou o nome do app no sistema.\n"
+    "cs2=Counter-strike 2\n"
+    "fpsaimtrainer-win64-shipping=FPSAimTrainer\n"
+    "aimlab_tb=Aim Lab\n"
+    "brawlhalla=Brawlhalla\n"
+    "discovery=THE FINALS\n"
+    "risk of rain 2=Risk of Rain 2\n"
+    "musedash=Muse Dash\n"
+    "nautilus=Desktop\n";
+#endif
 
 static std::string trim(const std::string& s) {
     size_t a = s.find_first_not_of(" \t\r\n"), b = s.find_last_not_of(" \t\r\n");

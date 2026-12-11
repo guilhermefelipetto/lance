@@ -68,7 +68,24 @@ struct MuxVideoInfo {
     std::vector<uint8_t> seqHeader;   // SPS+PPS, Annex-B
 };
 
+// For the selftest: what an MP4 holds (read back without decoding).
+struct Mp4Info {
+    double duration = 0;
+    int videoSamples = 0, audioSamples = 0;
+    bool firstKey = false;
+    double firstVideoT = -1;
+    int w = 0, h = 0;
+    bool ok = false;
+};
+struct ProcStats {
+    double privateMB = 0, residentMB = 0, cpuSec = 0;
+    int cpus = 1;
+};
+
 // Platform factories and helpers.
+Mp4Info inspectMp4(const std::string& path);
+ProcStats procStats();
+std::string focusedFolderNow();   // where a clip would go right now, with the user's real config (selftest log)
 std::unique_ptr<VideoSource> makeVideoSource();
 std::unique_ptr<AudioSource> makeAudioSource();
 std::unique_ptr<AacEncoder> makeAacEncoder();

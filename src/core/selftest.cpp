@@ -52,9 +52,15 @@ int runSelftest(const std::string& dir) {
 
     Recorder rec;
     std::string err;
+    rec.start(cfg, err);
+    // The 8 s count from when frames flow: on Linux the first run waits for the screen-sharing dialog.
+    for (double t = nowSec(); nowSec() - t < 120;) {
+        auto s0 = rec.stats();
+        if (s0.bufferedSec > 0) break;
+        sleepSec(0.1);
+    }
     ProcStats p0 = procStats();
     double w0 = nowSec();
-    rec.start(cfg, err);
     sleepSec(8);
     auto s1 = rec.stats();
     check(s1.error.empty(), "captura + encoder rodando", s1.error.empty() ? s1.encoder + " / " + s1.monitor : s1.error);

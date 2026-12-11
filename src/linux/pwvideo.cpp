@@ -13,6 +13,17 @@ namespace {
 
 void cbParam(void* d, uint32_t id, const spa_pod* param) { ((PwVideo*)d)->onParamChanged(id, param); }
 void cbProcess(void* d) { ((PwVideo*)d)->onProcess(); }
+void cbRemoveBuffer(void* d, pw_buffer* b) { ((PwVideo*)d)->onRemoveBuffer(b); }
+
+const pw_registry_events& registryEvents() {
+    static pw_registry_events ev = [] {
+        pw_registry_events e{};
+        e.version = PW_VERSION_REGISTRY_EVENTS;
+        e.global_remove = [](void* d, uint32_t id) { ((PwVideo*)d)->onGlobalRemove(id); };
+        return e;
+    }();
+    return ev;
+}
 void cbState(void* d, pw_stream_state, pw_stream_state state, const char* error) { ((PwVideo*)d)->onState((int)state, error); }
 
 const pw_stream_events& events() {
@@ -22,6 +33,7 @@ const pw_stream_events& events() {
         e.state_changed = cbState;
         e.param_changed = cbParam;
         e.process = cbProcess;
+        e.remove_buffer = cbRemoveBuffer;
         return e;
     }();
     return ev;
@@ -42,6 +54,7 @@ void PwVideo::stop() {
         pw_stream_destroy(stream);
         stream = nullptr;
     }
+    if (registry) { pw_proxy_destroy((pw_proxy*)registry); registry = nullptr; }
     if (core) { pw_core_disconnect(core); core = nullptr; }
     if (loop) pw_thread_loop_unlock(loop);
     if (loop) pw_thread_loop_stop(loop);
@@ -49,6 +62,8 @@ void PwVideo::stop() {
     if (loop) { pw_thread_loop_destroy(loop); loop = nullptr; }
     delete (spa_hook*)streamHook;
     streamHook = nullptr;
+    delete (spa_hook*)registryHook;
+    registryHook = nullptr;
 }
 
 bool PwVideo::start(int fd, uint32_t node, int fps, std::string& err) {
@@ -64,6 +79,12 @@ bool PwVideo::start(int fd, uint32_t node, int fps, std::string& err) {
         err = "PipeWire: nao conectou no compartilhamento de tela";
         return false;
     }
+    // The screen's node disappears when the share ends (GNOME restarted, sharing stopped): the stream itself only
+    // goes to "paused" then, so watch the registry for it.
+    target = node;
+    registry = pw_core_get_registry(core, PW_VERSION_REGISTRY, 0);
+    registryHook = new spa_hook{};
+    pw_registry_add_listener(registry, (spa_hook*)registryHook, &registryEvents(), this);
     stream = pw_stream_new(core, "lance-video",
                            pw_properties_new(PW_KEY_MEDIA_TYPE, "Video", PW_KEY_MEDIA_CATEGORY, "Capture", PW_KEY_MEDIA_ROLE,
                                              "Screen", nullptr));
@@ -146,6 +167,18 @@ void PwVideo::onProcess() {
     }
     if (old) pw_stream_queue_buffer(stream, old);
     got++;
+}
+
+void PwVideo::onGlobalRemove(uint32_t id) {
+    if (id != target || broken) return;
+    logf("captura: a tela compartilhada (node %u) sumiu do PipeWire", id);
+    broken = true;
+}
+
+// The buffer is about to be unmapped (renegotiation, or the screen share went away): never read it again.
+void PwVideo::onRemoveBuffer(pw_buffer* b) {
+    std::lock_guard<std::mutex> lk(mx);
+    if (held == b) held = nullptr;
 }
 
 bool PwVideo::waitFormat(double sec, int& w, int& h, bool& rgbaOrder, std::string& err) {

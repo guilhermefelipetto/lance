@@ -33,7 +33,7 @@ public:
     }
 
     bool tick(long long pts, long long dur, const KeyQuery& key, std::vector<Packet>& out, std::string& err) override {
-        if (pw.failed()) { err = "a captura parou (compartilhamento de tela encerrado?)"; return false; }
+        if (pw.failed() || portal.closed()) { err = "a captura parou (compartilhamento de tela encerrado?)"; return false; }
         if (!pw.hasFrame()) return true;   // nothing on screen yet
         bool k = key(pts);
         double c0 = nowSec();

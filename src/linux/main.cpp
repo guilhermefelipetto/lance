@@ -8,6 +8,7 @@
 #include <libayatana-appindicator/app-indicator.h>
 #include <sys/socket.h>
 #include <cerrno>
+#include <csignal>
 #include <sys/un.h>
 #include <unistd.h>
 
@@ -314,7 +315,7 @@ int main(int argc, char** argv) {
     }
     if (int fd = connectRunning(); fd >= 0) {
         close(fd);
-        notify("Lance", "O Lance j\xC3\xA1 est\xC3\xA1 rodando (\xC3\xADcone na barra de cima).");
+        notify("Lance", "O Lance j\xC3\xA1 est\xC3\xA1 rodando (\xC3\xAD" "cone na barra de cima).");
         return 0;
     }
     gtk_init(&argc, &argv);
@@ -326,13 +327,20 @@ int main(int argc, char** argv) {
     if (fs::exists(autostartFile())) writeFileIfChanged(autostartFile(), desktopEntry(true));   // follow the exe if it moved
     ensureShortcut();
     if (!ensureFocusExtension()) {
-        logf("foco: extensao ainda nao carregou (precisa sair e entrar na sessao uma vez)");
-        notify("Lance", "Pra separar os clipes por jogo, saia e entre de novo na sess\xC3\xA3o uma vez "
-                        "(ativa a extens\xC3\xA3o do Lance). At\xC3\xA9 l\xC3\xA1 os clipes v\xC3\xA3o pra pasta Outros.");
+        logf("foco: extensao ainda nao carregou (Wayland: sair e entrar na sessao; X11: Alt+F2, r)");
+        const char* st = getenv("XDG_SESSION_TYPE");
+        bool x11 = st && std::strcmp(st, "x11") == 0;
+        notify("Lance", std::string("Pra separar os clipes por jogo, ") +
+                            (x11 ? "aperte Alt+F2, digite r e Enter (reinicia o GNOME e ativa a extens\xC3\xA3o do Lance). "
+                                 : "saia e entre de novo na sess\xC3\xA3o uma vez (ativa a extens\xC3\xA3o do Lance). ") +
+                            "At\xC3\xA9 l\xC3\xA1 os clipes v\xC3\xA3o pra pasta Outros.");
     }
     buildTray();
     startRecording();
     g_timeout_add(2000, updateStatus, nullptr);
+    // Logout / kill: leave like "Sair" (stops the capture, removes the socket).
+    for (int sig : {SIGTERM, SIGINT, SIGHUP})
+        g_unix_signal_add(sig, +[](gpointer) -> gboolean { gtk_main_quit(); return G_SOURCE_REMOVE; }, nullptr);
     gtk_main();
     app.rec.stop();
     if (app.sock >= 0) {

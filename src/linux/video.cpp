@@ -13,7 +13,7 @@ public:
     bool open(const Config& cfg, VideoInfo& info, std::string& err) override {
         if (nowSec() < gRefusedUntil) { err = "compartilhamento de tela recusado (tenta de novo em 1 min)"; return false; }
         ScreenCast::Result r;
-        if (!portal.start(cfg.cursor, r, err)) {
+        if (!portal.start(cfg.cursor, keepGoing, r, err)) {
             if (r.cancelled) gRefusedUntil = nowSec() + 60;
             return false;
         }
@@ -33,7 +33,7 @@ public:
     }
 
     bool tick(long long pts, long long dur, const KeyQuery& key, std::vector<Packet>& out, std::string& err) override {
-        if (pw.failed()) { err = "a captura parou (compartilhamento de tela encerrado?)"; return false; }
+        if (pw.failed() || portal.closed()) { err = "a captura parou (compartilhamento de tela encerrado?)"; return false; }
         if (!pw.hasFrame()) return true;   // nothing on screen yet
         bool k = key(pts);
         double c0 = nowSec();

@@ -40,6 +40,7 @@ std::string lookupString(GVariant* dict, const char* key) {
 ScreenCast::ScreenCast() { ctx = g_main_context_new(); }
 
 ScreenCast::~ScreenCast() {
+    if (bus && closedSub) g_dbus_connection_signal_unsubscribe(bus, closedSub);
     if (bus && !session.empty()) {
         g_dbus_connection_call_sync(bus, kDest, session.c_str(), "org.freedesktop.portal.Session", "Close", nullptr, nullptr,
                                     G_DBUS_CALL_FLAGS_NONE, 2000, nullptr, nullptr);
@@ -68,11 +69,11 @@ bool ScreenCast::request(const char* method, GVariant* params, const std::string
     } else {
         g_variant_unref(ret);
         double until = nowSec() + timeoutSec;
-        while (!w.done && nowSec() < until) {
+        while (!w.done && nowSec() < until && !stopped()) {
             while (g_main_context_iteration(ctx, FALSE)) {}
             if (!w.done) g_usleep(5000);
         }
-        if (!w.done) { err = std::string("portal ") + method + ": sem resposta"; ok = false; }
+        if (!w.done) { err = std::string("portal ") + method + (stopped() ? ": cancelado" : ": sem resposta"); ok = false; }
     }
     g_dbus_connection_signal_unsubscribe(bus, sub);
     g_main_context_pop_thread_default(ctx);
@@ -82,7 +83,18 @@ bool ScreenCast::request(const char* method, GVariant* params, const std::string
     return ok;
 }
 
-bool ScreenCast::start(bool showCursor, Result& r, std::string& err) {
+bool ScreenCast::closed() {
+    if (!sessionClosed)
+        while (g_main_context_iteration(ctx, FALSE)) {}
+    if (sessionClosed && !session.empty()) {
+        logf("captura: o portal fechou a sessao de compartilhamento de tela");
+        session.clear();   // already closed: nothing to Close in the destructor
+    }
+    return sessionClosed;
+}
+
+bool ScreenCast::start(bool showCursor, const std::atomic<bool>* keepGoing_, Result& r, std::string& err) {
+    keepGoing = keepGoing_;
     GError* e = nullptr;
     bus = g_bus_get_sync(G_BUS_TYPE_SESSION, nullptr, &e);
     if (!bus) {
@@ -120,6 +132,15 @@ bool ScreenCast::start(bool showCursor, Result& r, std::string& err) {
         session = lookupString(res, "session_handle");
         g_variant_unref(res);
         if (session.empty()) { err = "portal nao deu a sessao"; return false; }
+        // Delivered on ctx, which closed() polls from the video thread.
+        g_main_context_push_thread_default(ctx);
+        closedSub = g_dbus_connection_signal_subscribe(
+            bus, nullptr, "org.freedesktop.portal.Session", "Closed", session.c_str(), nullptr, G_DBUS_SIGNAL_FLAGS_NONE,
+            +[](GDBusConnection*, const gchar*, const gchar*, const gchar*, const gchar*, GVariant*, gpointer self) {
+                ((ScreenCast*)self)->sessionClosed = true;
+            },
+            this, nullptr);
+        g_main_context_pop_thread_default(ctx);
     }
     // 2. what to share: one monitor, cursor drawn in (or hidden), remember the choice
     std::string restore = readFile(tokenFile());

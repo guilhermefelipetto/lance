@@ -85,6 +85,7 @@ void Recorder::videoLoop() {
     };
     while (running) {
         std::unique_ptr<VideoSource> src = makeVideoSource();
+        src->keepGoing = &running;
         VideoInfo vi;
         std::string err;
         if (!src->open(cfg, vi, err)) { src.reset(); fail(err); continue; }

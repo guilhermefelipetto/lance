@@ -1,0 +1,11 @@
+# build
+build/
+*.exe
+*.obj
+*.pdb
+*.ilk
+
+# config, log e testes locais
+lance.ini
+lance.log
+tests/

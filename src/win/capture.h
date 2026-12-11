@@ -1,5 +1,5 @@
 #pragma once
-#include "common.h"
+#include "winutil.h"
 #include <dxgi1_6.h>
 
 // Desktop Duplication of one monitor: reads what the monitor shows (game, desktop, anything), the same way

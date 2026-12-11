@@ -1,14 +1,17 @@
 // Lance: replay buffer that lives in the tray. Alt+Z saves the last minutes of the screen into
 // Videos\Lance\<app that had focus>\.
-#include "recorder.h"
+#include "winutil.h"
+#include "core/recorder.h"
+#include <mfapi.h>
 #include <shellapi.h>
 #include <shlobj.h>
 #include <mmsystem.h>
 #include <future>
 
-int runSelftest(const std::wstring& dir);
-int runSoak(const std::wstring& dir, int seconds);
-std::wstring appFolderFor(HWND fg, const Config& cfg);
+int runSelftest(const std::string& dir);
+int runSoak(const std::string& dir, int seconds);
+std::string appFolderFor(HWND fg, const Config& cfg);
+bool parseHotkey(const std::string& s, UINT& mods, UINT& vk);
 
 namespace {
 
@@ -99,7 +102,7 @@ void updateTray(bool add = false) {
     bool bad = !s.error.empty() || !app.hotOk;
     std::wstring tip;
     if (!s.error.empty()) tip = L"Lance: " + widen(s.error);
-    else if (!app.hotOk) tip = L"Lance: atalho " + prettyHotkey(app.cfg.hotkey) + L" ocupado por outro programa";
+    else if (!app.hotOk) tip = L"Lance: atalho " + widen(prettyHotkey(app.cfg.hotkey)) + L" ocupado por outro programa";
     else {
         wchar_t b[128];
         swprintf(b, 128, L"Lance: %dx%d %dfps \x2022 %s guardado (%.0f MB)", s.width, s.height, s.fps,
@@ -156,9 +159,13 @@ void setAutostart(bool on) {
 void registerHotkey() {
     UnregisterHotKey(app.wnd, kHotkeyId);
     UINT mods, vk;
+    if (!parseHotkey(app.cfg.hotkey, mods, vk)) {
+        logf("config: atalho \"%s\" invalido, usando alt+z", app.cfg.hotkey.c_str());
+        app.cfg.hotkey = "alt+z";
+    }
     app.hotOk = parseHotkey(app.cfg.hotkey, mods, vk) && RegisterHotKey(app.wnd, kHotkeyId, mods | MOD_NOREPEAT, vk);
-    if (!app.hotOk) logf("atalho %s: RegisterHotKey falhou (%lu)", narrow(app.cfg.hotkey).c_str(), GetLastError());
-    else logf("atalho: %s", narrow(prettyHotkey(app.cfg.hotkey)).c_str());
+    if (!app.hotOk) logf("atalho %s: RegisterHotKey falhou (%lu)", app.cfg.hotkey.c_str(), GetLastError());
+    else logf("atalho: %s", prettyHotkey(app.cfg.hotkey).c_str());
 }
 
 void startRecording() {
@@ -167,15 +174,15 @@ void startRecording() {
 }
 
 void doClip() {
-    std::wstring folder = appFolderFor(GetForegroundWindow(), app.cfg);
-    logf("atalho: salvar clipe (foco: %s)", narrow(folder).c_str());
+    std::string folder = appFolderFor(GetForegroundWindow(), app.cfg);
+    logf("atalho: salvar clipe (foco: %s)", folder.c_str());
     HWND w = app.wnd;
     app.rec.clip(folder, [w](const ClipResult& r) { PostMessageW(w, WM_CLIPDONE, 0, (LPARAM) new ClipResult(r)); });
 }
 
 void showMenu() {
     HMENU m = CreatePopupMenu();
-    std::wstring clipLabel = L"Salvar clipe agora\t" + prettyHotkey(app.cfg.hotkey);
+    std::wstring clipLabel = L"Salvar clipe agora\t" + widen(prettyHotkey(app.cfg.hotkey));
     AppendMenuW(m, MF_STRING, ID_CLIP, clipLabel.c_str());
     AppendMenuW(m, MF_STRING, ID_OPENDIR, L"Abrir pasta dos clipes");
     AppendMenuW(m, MF_STRING | (app.lastClip.empty() ? MF_GRAYED : 0), ID_OPENLAST, L"Mostrar \xFAltimo clipe");
@@ -203,15 +210,15 @@ LRESULT CALLBACK wndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
         switch (LOWORD(lp)) {
         case WM_CONTEXTMENU:
         case WM_RBUTTONUP: showMenu(); break;
-        case WM_LBUTTONDBLCLK: ShellExecuteW(nullptr, L"open", app.cfg.baseFolder().c_str(), nullptr, nullptr, SW_SHOWNORMAL); break;
+        case WM_LBUTTONDBLCLK: ShellExecuteW(nullptr, L"open", widen(app.cfg.baseFolder()).c_str(), nullptr, nullptr, SW_SHOWNORMAL); break;
         }
         return 0;
     case WM_CLIPDONE: {
         std::unique_ptr<ClipResult> r((ClipResult*)lp);
         if (r->ok) {
-            app.lastClip = r->path;
-            size_t k = r->path.find_last_of(L'\\'), k2 = k == std::wstring::npos ? 0 : r->path.find_last_of(L'\\', k - 1);
-            std::wstring folder = k2 != std::wstring::npos && k != std::wstring::npos ? r->path.substr(k2 + 1, k - k2 - 1) : L"";
+            app.lastClip = widen(r->path);
+            size_t k = app.lastClip.find_last_of(L'\\'), k2 = k == std::wstring::npos ? 0 : app.lastClip.find_last_of(L'\\', k - 1);
+            std::wstring folder = k2 != std::wstring::npos && k != std::wstring::npos ? app.lastClip.substr(k2 + 1, k - k2 - 1) : L"";
             wchar_t b[96];
             swprintf(b, 96, L"%s %s (%.0f MB)", folder.c_str(), fmtDur(r->seconds).c_str(), r->bytes / 1048576.0);
             app.lastClipInfo = b;
@@ -230,7 +237,7 @@ LRESULT CALLBACK wndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
         switch (LOWORD(wp)) {
         case ID_CLIP: doClip(); break;
         case ID_OPENDIR: {
-            std::wstring d = app.cfg.baseFolder();
+            std::wstring d = widen(app.cfg.baseFolder());
             SHCreateDirectoryExW(nullptr, d.c_str(), nullptr);
             ShellExecuteW(nullptr, L"open", d.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
             break;
@@ -241,7 +248,7 @@ LRESULT CALLBACK wndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
             break;
         }
         case ID_AUTOSTART: setAutostart(!autostartOn()); break;
-        case ID_CONFIG: ShellExecuteW(nullptr, L"open", L"notepad.exe", (L"\"" + app.cfg.path + L"\"").c_str(), nullptr, SW_SHOWNORMAL); break;
+        case ID_CONFIG: ShellExecuteW(nullptr, L"open", L"notepad.exe", (L"\"" + widen(app.cfg.path) + L"\"").c_str(), nullptr, SW_SHOWNORMAL); break;
         case ID_RELOAD:
             app.rec.stop();
             app.cfg.load(app.cfg.path);
@@ -269,12 +276,12 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
     int argc = 0;
     LPWSTR* argv = CommandLineToArgvW(GetCommandLineW(), &argc);
     if (argc >= 3 && std::wstring(argv[1]) == L"--selftest") {
-        int rc = runSelftest(argv[2]);
+        int rc = runSelftest(narrow(argv[2]));
         MFShutdown();
         return rc;
     }
     if (argc >= 4 && std::wstring(argv[1]) == L"--soak") {
-        int rc = runSoak(argv[2], _wtoi(argv[3]));
+        int rc = runSoak(narrow(argv[2]), _wtoi(argv[3]));
         MFShutdown();
         return rc;
     }
@@ -283,8 +290,8 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
         MessageBoxW(nullptr, L"O Lance j\xE1 est\xE1 rodando (\xEDcone na bandeja, perto do rel\xF3gio).", L"Lance", MB_ICONINFORMATION);
         return 0;
     }
-    logInit(exeDir() + L"\\lance.log");
-    app.cfg.load(exeDir() + L"\\lance.ini");
+    logInit(exeDir() + "\\lance.log");
+    app.cfg.load(exeDir() + "\\lance.ini");
 
     WNDCLASSW wc{};
     wc.lpfnWndProc = wndProc;
@@ -302,7 +309,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
     registerHotkey();
     startRecording();
     updateTray(true);
-    if (!app.hotOk) balloon(L"Lance", L"O atalho " + prettyHotkey(app.cfg.hotkey) + L" est\xE1 em uso por outro programa (overlay da NVIDIA?). Troque em Abrir configura\xE7\xE3o.");
+    if (!app.hotOk) balloon(L"Lance", L"O atalho " + widen(prettyHotkey(app.cfg.hotkey)) + L" est\xE1 em uso por outro programa (overlay da NVIDIA?). Troque em Abrir configura\xE7\xE3o.");
     SetTimer(app.wnd, 1, 2000, nullptr);
 
     MSG m;

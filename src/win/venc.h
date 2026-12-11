@@ -1,17 +1,10 @@
 #pragma once
-#include "common.h"
+#include "winutil.h"
+#include "core/packet.h"
 #include <mfapi.h>
 #include <mftransform.h>
 #include <codecapi.h>
 #include <strmif.h>
-
-// One compressed packet (video: one frame; audio: one AAC frame). Times in 100 ns since the session started.
-struct Packet {
-    long long pts = 0, dur = 0;
-    bool key = false;
-    std::vector<uint8_t> data;
-};
-using PacketRef = std::shared_ptr<const Packet>;
 
 // The GPU's hardware H.264 encoder (NVENC on NVIDIA), driven directly as an async Media Foundation transform.
 // It takes NV12 textures and hands back compressed frames, which the recorder keeps in RAM.
@@ -50,7 +43,4 @@ private:
     size_t guardBytes = 0;
 };
 
-// Pulls SPS/PPS (with start codes) out of an Annex-B keyframe.
-std::vector<uint8_t> extractParamSets(const std::vector<uint8_t>& annexB);
-bool hasIdr(const std::vector<uint8_t>& annexB);
 void setColorTags(IMFMediaType* t);

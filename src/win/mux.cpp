@@ -1,4 +1,5 @@
-#include "mux.h"
+#include "venc.h"
+#include "core/backend.h"
 #include <mfidl.h>
 #include <mfreadwrite.h>
 #include <mferror.h>
@@ -20,9 +21,33 @@ static ComPtr<IMFSample> makeSample(const Packet& p, long long t, long long dur)
     return s;
 }
 
-bool writeMp4(const std::wstring& path, const MuxVideoInfo& vi, IMFMediaType* aacType, const std::vector<PacketRef>& video,
-              const std::vector<PacketRef>& audio, long long base, std::string& err) {
+// The AAC type the MP4 sink wants, rebuilt from the portable description.
+static ComPtr<IMFMediaType> aacMediaType(const AudioFormat& f) {
+    ComPtr<IMFMediaType> t;
+    MFCreateMediaType(&t);
+    t->SetGUID(MF_MT_MAJOR_TYPE, MFMediaType_Audio);
+    t->SetGUID(MF_MT_SUBTYPE, MFAudioFormat_AAC);
+    t->SetUINT32(MF_MT_AUDIO_BITS_PER_SAMPLE, 16);
+    t->SetUINT32(MF_MT_AUDIO_SAMPLES_PER_SECOND, f.rate);
+    t->SetUINT32(MF_MT_AUDIO_NUM_CHANNELS, f.channels);
+    t->SetUINT32(MF_MT_AUDIO_AVG_BYTES_PER_SECOND, f.bitrate / 8);
+    t->SetUINT32(MF_MT_AAC_PAYLOAD_TYPE, 0);
+    t->SetUINT32(MF_MT_AAC_AUDIO_PROFILE_LEVEL_INDICATION, f.profileLevel);
+    // MF_MT_USER_DATA = HEAACWAVEINFO without its WAVEFORMATEX (12 bytes) + AudioSpecificConfig
+    std::vector<uint8_t> ud(12, 0);
+    ud[2] = (uint8_t)(f.profileLevel & 0xff);
+    ud[3] = (uint8_t)(f.profileLevel >> 8);
+    ud.insert(ud.end(), f.asc.begin(), f.asc.end());
+    t->SetBlob(MF_MT_USER_DATA, ud.data(), (UINT32)ud.size());
+    return t;
+}
+
+bool writeMp4(const std::string& pathU8, const MuxVideoInfo& vi, const AudioFormat* audioFmt,
+              const std::vector<PacketRef>& video, const std::vector<PacketRef>& audio, long long base, std::string& err) {
     if (video.empty()) { err = "nada gravado ainda"; return false; }
+    std::wstring path = widen(pathU8);
+    ComPtr<IMFMediaType> aacT = audioFmt ? aacMediaType(*audioFmt) : nullptr;
+    IMFMediaType* aacType = aacT.Get();
     ComPtr<IMFAttributes> a;
     MFCreateAttributes(&a, 2);
     a->SetGUID(MF_TRANSCODE_CONTAINERTYPE, MFTranscodeContainerType_MPEG4);   // the temp file has no .mp4 extension

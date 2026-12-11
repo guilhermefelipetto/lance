@@ -1,0 +1,27 @@
+# Every push: the Windows build must pass, and the shared core must compile on Linux.
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build
+        shell: cmd
+        run: call build.bat
+
+  linux-core:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Compile src/core (no platform code yet)
+        run: |
+          for f in src/core/*.cpp; do
+            g++ -std=c++20 -O2 -Wall -Wextra -Isrc -c "$f" -o /tmp/$(basename "$f" .cpp).o || exit 1
+          done
+          echo "core OK"

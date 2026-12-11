@@ -1,13 +1,15 @@
 // lance.exe --selftest <dir>: records the real screen for a few seconds without any window, saves three
 // clips in a row and checks them (durations, back-to-back joins, keyframes, audio), plus the CPU it cost.
-#include "recorder.h"
+#include "winutil.h"
+#include "core/recorder.h"
+#include <mfapi.h>
 #include <mfidl.h>
 #include <mfreadwrite.h>
 #include <future>
 #include <shlobj.h>
 #include <psapi.h>
 
-std::wstring appFolderFor(HWND fg, const Config& cfg);
+std::string appFolderFor(HWND fg, const Config& cfg);
 
 namespace {
 
@@ -26,10 +28,10 @@ struct FileInfo {
     bool ok = false;
 };
 
-FileInfo inspect(const std::wstring& path) {
+FileInfo inspect(const std::string& path) {
     FileInfo fi;
     ComPtr<IMFSourceReader> r;
-    if (FAILED(MFCreateSourceReaderFromURL(path.c_str(), nullptr, &r))) return fi;
+    if (FAILED(MFCreateSourceReaderFromURL(widen(path).c_str(), nullptr, &r))) return fi;
     PROPVARIANT v;
     PropVariantInit(&v);
     if (SUCCEEDED(r->GetPresentationAttribute((DWORD)MF_SOURCE_READER_MEDIASOURCE, MF_PD_DURATION, &v))) fi.duration = v.uhVal.QuadPart / 1e7;
@@ -74,7 +76,7 @@ double cpuSeconds() {
     return f(k) + f(u);
 }
 
-ClipResult clipAndWait(Recorder& rec, const wchar_t* name) {
+ClipResult clipAndWait(Recorder& rec, const char* name) {
     std::promise<ClipResult> p;
     auto fut = p.get_future();
     rec.clip(name, [&p](const ClipResult& r) { p.set_value(r); });
@@ -88,33 +90,33 @@ ClipResult clipAndWait(Recorder& rec, const wchar_t* name) {
 
 }  // namespace
 
-int runSelftest(const std::wstring& dir) {
-    SHCreateDirectoryExW(nullptr, dir.c_str(), nullptr);
-    logInit(dir + L"\\selftest.log");
+int runSelftest(const std::string& dir) {
+    SHCreateDirectoryExW(nullptr, widen(dir).c_str(), nullptr);
+    logInit(dir + "\\selftest.log");
     Config cfg;
-    cfg.load(dir + L"\\selftest.ini");   // defaults (written on first run), editable to test other settings
-    cfg.folder = dir + L"\\clipes";
+    cfg.load(dir + "\\selftest.ini");   // defaults (written on first run), editable to test other settings
+    cfg.folder = dir + "\\clipes";
     cfg.minutes = 0.5;
-    logf("selftest: %s", narrow(dir).c_str());
+    cfg.testFakeCursor = GetEnvironmentVariableA("LANCE_FAKECURSOR", nullptr, 0) != 0;
+    logf("selftest: %s", dir.c_str());
     {
         Config real;
-        real.load(exeDir() + L"\\lance.ini");
-        logf("janela em foco agora iria pra pasta: %s", narrow(appFolderFor(GetForegroundWindow(), real)).c_str());
+        real.load(exeDir() + "\\lance.ini");
+        logf("janela em foco agora iria pra pasta: %s", appFolderFor(GetForegroundWindow(), real).c_str());
     }
 
     Recorder rec;
-    rec.fakeCursor = GetEnvironmentVariableA("LANCE_FAKECURSOR", nullptr, 0) != 0;
     std::string err;
     double cpu0 = cpuSeconds(), w0 = nowSec();
     rec.start(cfg, err);
     Sleep(8000);
     auto s1 = rec.stats();
     check(s1.error.empty(), "captura + encoder rodando", s1.error.empty() ? s1.encoder + " / " + s1.monitor : s1.error);
-    ClipResult a = clipAndWait(rec, L"Selftest");
+    ClipResult a = clipAndWait(rec, "Selftest");
     Sleep(4000);
-    ClipResult b = clipAndWait(rec, L"Selftest");
+    ClipResult b = clipAndWait(rec, "Selftest");
     Sleep(300);
-    ClipResult c = clipAndWait(rec, L"Selftest Outro");
+    ClipResult c = clipAndWait(rec, "Selftest Outro");
     double cpu = cpuSeconds() - cpu0, wall = nowSec() - w0;
     auto s = rec.stats();
     rec.stop();
@@ -133,9 +135,9 @@ int runSelftest(const std::wstring& dir) {
     check(s.frames > 0 && s.drops <= s.frames / 50, "frames perdidos <= 2%",
           std::to_string(s.drops) + " de " + std::to_string(s.frames + s.drops));
 
-    check(a.ok, "clipe 1 salvo", a.ok ? narrow(a.path) : a.error);
-    check(b.ok, "clipe 2 salvo", b.ok ? narrow(b.path) : b.error);
-    check(c.ok, "clipe 3 salvo (pasta de outro app)", c.ok ? narrow(c.path) : c.error);
+    check(a.ok, "clipe 1 salvo", a.ok ? a.path : a.error);
+    check(b.ok, "clipe 2 salvo", b.ok ? b.path : b.error);
+    check(c.ok, "clipe 3 salvo (pasta de outro app)", c.ok ? c.path : c.error);
     if (!a.ok || !b.ok || !c.ok) return fails;
     char d[160];
     snprintf(d, sizeof d, "%.2f s", a.seconds);
@@ -144,7 +146,7 @@ int runSelftest(const std::wstring& dir) {
     check(b.seconds > 3.8 && b.seconds < 4.6, "clipe 2 pega so desde o clipe 1 (~4 s)", d);
     check(b.joined, "clipe 2 comeca exatamente onde o 1 terminou");
     check(c.joined && c.seconds < 1.0, "clipe 3 (logo em seguida) e curto e emendado", std::to_string(c.seconds) + " s");
-    check(c.path.find(L"\\Selftest Outro\\") != std::wstring::npos, "clipe 3 na pasta do outro app");
+    check(c.path.find("\\Selftest Outro\\") != std::string::npos, "clipe 3 na pasta do outro app");
 
     for (auto* r : {&a, &b, &c}) {
         FileInfo fi = inspect(r->path);
@@ -153,7 +155,7 @@ int runSelftest(const std::wstring& dir) {
                  fi.firstVideoT, r->bytes / 1048576.0, r->bytes * 8.0 / 1e6 / std::max(0.01, r->seconds));
         check(fi.ok && fi.firstKey && std::abs(fi.firstVideoT) < 0.02 && std::abs(fi.duration - r->seconds) < 0.15 &&
                   (!cfg.audio || fi.audioSamples > 0),
-              ("arquivo " + narrow(r->path.substr(r->path.find_last_of(L'\\') + 1))).c_str(), d);
+              ("arquivo " + r->path.substr(r->path.find_last_of('\\') + 1)).c_str(), d);
     }
     logf("selftest: %s (%d falhas)", fails ? "FALHOU" : "OK", fails);
     return fails;
@@ -161,12 +163,12 @@ int runSelftest(const std::wstring& dir) {
 
 // lance.exe --soak <dir> <seconds>: records for a long time with a 30 s buffer and logs the process memory,
 // to catch leaks. LANCE_NOAUDIO=1 / LANCE_NOCURSOR=1 turn parts off to find which one leaks.
-int runSoak(const std::wstring& dir, int seconds) {
-    SHCreateDirectoryExW(nullptr, dir.c_str(), nullptr);
-    logInit(dir + L"\\soak.log");
+int runSoak(const std::string& dir, int seconds) {
+    SHCreateDirectoryExW(nullptr, widen(dir).c_str(), nullptr);
+    logInit(dir + "\\soak.log");
     Config cfg;
-    cfg.load(dir + L"\\selftest.ini");
-    cfg.folder = dir + L"\\clipes";
+    cfg.load(dir + "\\selftest.ini");
+    cfg.folder = dir + "\\clipes";
     cfg.minutes = 0.5;
     if (GetEnvironmentVariableA("LANCE_NOAUDIO", nullptr, 0)) cfg.audio = false;
     if (GetEnvironmentVariableA("LANCE_NOCURSOR", nullptr, 0)) cfg.cursor = false;
@@ -192,9 +194,9 @@ int runSoak(const std::wstring& dir, int seconds) {
              t, priv, pm.WorkingSetSize / 1048576.0, s.bufferedSec, s.bufferMB, s.frames,
              firstMB >= 0 ? "tendencia " : "", slope);
     }
-    ClipResult c = clipAndWait(rec, L"Soak");
+    ClipResult c = clipAndWait(rec, "Soak");
     rec.stop();
-    check(c.ok, "clipe no fim", c.ok ? narrow(c.path) : c.error);
+    check(c.ok, "clipe no fim", c.ok ? c.path : c.error);
     if (c.ok) {
         FileInfo fi = inspect(c.path);
         char d[200];

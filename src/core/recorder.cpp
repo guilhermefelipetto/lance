@@ -1,8 +1,6 @@
 #include "recorder.h"
-#include "capture.h"
-#include "audio.h"
-#include "mux.h"
-#include <shlobj.h>
+#include "audiotrack.h"
+#include <system_error>
 
 bool Recorder::start(const Config& c, std::string& err) {
     stop();
@@ -16,7 +14,6 @@ bool Recorder::start(const Config& c, std::string& err) {
         st = Stats{};
         st.running = true;
     }
-    stopEvent = CreateEventW(nullptr, TRUE, FALSE, nullptr);
     running = true;
     vThread = std::thread([this] { videoLoop(); });
     if (cfg.audio) aThread = std::thread([this] { audioLoop(); });
@@ -28,17 +25,20 @@ bool Recorder::start(const Config& c, std::string& err) {
 void Recorder::stop() {
     if (!running && !vThread.joinable()) return;
     running = false;
-    if (stopEvent) SetEvent(stopEvent);
     cv.notify_all();
     if (vThread.joinable()) vThread.join();
     if (aThread.joinable()) aThread.join();
     if (sThread.joinable()) sThread.join();
-    if (stopEvent) { CloseHandle(stopEvent); stopEvent = nullptr; }
     std::lock_guard<std::mutex> lk(mx);
     st.running = false;
 }
 
-void Recorder::clip(const std::wstring& folder, Done done) {
+void Recorder::waitWhileRunning(double sec) {
+    double until = nowSec() + sec;
+    while (running && nowSec() < until) std::this_thread::sleep_for(std::chrono::milliseconds(50));
+}
+
+void Recorder::clip(const std::string& folder, Done done) {
     Job j;
     j.folder = folder;
     j.done = std::move(done);
@@ -75,122 +75,67 @@ void Recorder::trim() {
     while (!aq.empty() && aq.front()->pts < aKeep) { aBytes -= aq.front()->data.size(); aq.pop_front(); }
 }
 
-static void waitUntil(HANDLE timer, HANDLE stop, double target) {
-    double d = target - nowSec();
-    if (d <= 0) return;
-    LARGE_INTEGER due;
-    due.QuadPart = -(LONGLONG)(d * 1e7);
-    SetWaitableTimer(timer, &due, 0, nullptr, nullptr, FALSE);
-    HANDLE hs[2] = {timer, stop};
-    WaitForMultipleObjects(2, hs, FALSE, INFINITE);
-}
-
 void Recorder::videoLoop() {
-    CoInitializeEx(nullptr, COINIT_MULTITHREADED);
-    SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_ABOVE_NORMAL);
-    HANDLE timer = CreateWaitableTimerExW(nullptr, nullptr, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS);
-    if (!timer) timer = CreateWaitableTimerW(nullptr, FALSE, nullptr);
+    platformThreadInit();
     const int fps = cfg.fps;
     auto fail = [&](const std::string& e) {
         logf("video: %s", e.c_str());
         { std::lock_guard<std::mutex> lk(mx); st.error = e; st.capturing = false; }
-        WaitForSingleObject(stopEvent, 2000);
+        waitWhileRunning(2.0);
     };
     while (running) {
-        Capture cap;
-        VideoEncoder enc;
+        std::unique_ptr<VideoSource> src = makeVideoSource();
+        VideoInfo vi;
         std::string err;
-        if (!cap.init(cfg.monitor, err)) { fail(err); continue; }
-        cap.drawCursor = cfg.cursor;
-        cap.fakeCursor = fakeCursor;
-        int W = cap.width(), H = cap.height();
-        if (cfg.height > 0 && cfg.height < H) {
-            W = (int)std::lround((double)W * cfg.height / H);
-            H = cfg.height;
-        }
-        W &= ~1; H &= ~1;
-        // Automatic ceiling ~0.2 bits per pixel: 1080p60 = 25 Mbps (the NVIDIA clips were 50 Mbps)
-        int capKbps = cfg.capMbps > 0 ? (int)(cfg.capMbps * 1000) : (int)((double)W * H * fps * 0.2 / 1000);
-        if (!enc.init(cap.device(), cap.adapterLuid(), W, H, fps, cfg.quality, capKbps, fps, err)) { fail(err); continue; }
+        if (!src->open(cfg, vi, err)) { src.reset(); fail(err); continue; }
         {
             std::lock_guard<std::mutex> lk(mx);
             vq.clear(); aq.clear(); vBytes = aBytes = 0;   // a new encoder starts a new stream
             lastCut = -1;
-            seqHeader = enc.sequenceHeader();
-            encW = W; encH = H;
+            seqHeader = src->sequenceHeader();
+            encW = vi.width; encH = vi.height;
             st.error.clear();
-            st.width = W; st.height = H; st.fps = fps;
-            st.encoder = enc.name;
-            st.monitor = cap.monitorName();
+            st.width = vi.width; st.height = vi.height; st.fps = fps;
+            st.encoder = vi.encoder;
+            st.monitor = vi.monitor;
         }
-        logf("video: %s -> %dx%d @ %d fps", cap.monitorName().c_str(), W, H, fps);
+        logf("video: %s -> %dx%d @ %d fps", vi.monitor.c_str(), vi.width, vi.height, fps);
         long long k = (long long)std::floor((nowSec() - t0) * fps) + 1;
         std::vector<Packet> out;
         bool broken = false;
-        double convSum = 0, lastStats = nowSec();
-        int convN = 0;
-        long long frames = 0, drops = 0, dLate = 0, dEnc = 0, dSlot = 0;
-        struct Waiting { ComPtr<ID3D11Texture2D> tex; long long pts, next; };
-        std::deque<Waiting> waiting;
-        size_t maxWaiting = 0;
+        double lastStats = nowSec();
+        long long dLate = 0;
         bool keyNext = false;
+        // A clip request cuts at the next frame that goes into the encoder: that frame becomes a keyframe,
+        // so the next clip starts exactly where the previous one ends.
+        VideoSource::KeyQuery keyQuery = [&](long long pts) {
+            std::vector<Job> cuts;
+            std::lock_guard<std::mutex> lk(mx);
+            cuts.swap(pendingCut);
+            for (auto& j : cuts) { j.cut = pts; toSave.push_back(std::move(j)); }
+            if (!cuts.empty()) cv.notify_all();
+            bool key = !cuts.empty() || keyNext;
+            keyNext = false;
+            return key;
+        };
         while (running && !broken) {
-            waitUntil(timer, stopEvent, t0 + (double)k / fps);
+            sleepUntil(t0 + (double)k / fps);
             if (!running) break;
             double now = nowSec();
             long long behind = (long long)std::floor((now - t0) * fps) - k;
-            if (behind >= 2) { drops += behind; dLate += behind; k += behind; }   // fell behind (system hitch): skip ahead
+            if (behind >= 2) { dLate += behind; k += behind; }   // fell behind (system hitch): skip ahead
             if (behind >= fps * 10) {
                 // PC slept (or a very long hitch): what is buffered ends hours ago. Start a fresh buffer at a
-                // keyframe so no clip spans the gap (the audio thread restarts its track the same way).
+                // keyframe so no clip spans the gap (the audio track restarts the same way).
                 logf("video: relogio pulou %.0f s (PC dormiu?), recomecando o buffer", (double)behind / fps);
                 std::lock_guard<std::mutex> lk(mx);
                 vq.clear(); vBytes = 0;
                 lastCut = -1;
                 keyNext = true;
-                waiting.clear();
+                src->dropQueued();
             }
-            if (!cap.grab()) { err = "captura perdeu o device (driver reiniciou?)"; broken = true; break; }
-            if (!enc.pump(out)) { err = "encoder parou"; broken = true; break; }
             long long pts = k * 10000000LL / fps, next = (k + 1) * 10000000LL / fps;
-            if (cap.hasFrame()) {
-                double c0 = nowSec();
-                ID3D11Texture2D* tex = cap.convert(W, H);
-                convSum += nowSec() - c0;
-                convN++;
-                if (tex) {
-                    // The encoder asks for frames when it wants them and sometimes lags a tick behind:
-                    // wait in a short queue instead of dropping. The ComPtr keeps the texture busy.
-                    if (waiting.size() >= 6) { waiting.pop_front(); drops++; dEnc++; }
-                    waiting.push_back({tex, pts, next});
-                } else {
-                    drops++;
-                    dSlot++;
-                }
-            }
-            for (int pass = 0; pass < 2 && !broken; pass++) {
-                while (!waiting.empty() && enc.wantsInput() && !broken) {
-                    Waiting& f = waiting.front();
-                    std::vector<Job> cuts;
-                    {
-                        std::lock_guard<std::mutex> lk(mx);
-                        cuts.swap(pendingCut);
-                    }
-                    // A clip request cuts here: this frame becomes a keyframe, so the next clip starts
-                    // exactly where the previous one ends.
-                    if (!enc.encode(f.tex.Get(), f.pts, f.next - f.pts, !cuts.empty() || keyNext)) { err = "encoder recusou um frame"; broken = true; }
-                    keyNext = false;
-                    frames++;
-                    {
-                        std::lock_guard<std::mutex> lk(mx);
-                        for (auto& j : cuts) { j.cut = f.pts; toSave.push_back(std::move(j)); }
-                        if (!cuts.empty()) cv.notify_all();
-                    }
-                    waiting.pop_front();
-                }
-                if (!broken && !enc.pump(out)) { err = "encoder parou"; broken = true; }
-            }
-            maxWaiting = std::max(maxWaiting, waiting.size());
+            if (!src->tick(pts, next - pts, keyQuery, out, err)) broken = true;
             if (!out.empty()) {
                 std::lock_guard<std::mutex> lk(mx);
                 for (auto& p : out) {
@@ -199,49 +144,56 @@ void Recorder::videoLoop() {
                     vBytes += p.data.size();
                     vq.push_back(std::make_shared<const Packet>(std::move(p)));
                 }
-                if (seqHeader.empty()) seqHeader = enc.sequenceHeader();
+                if (seqHeader.empty()) seqHeader = src->sequenceHeader();
                 trim();
                 out.clear();
                 cv.notify_all();
             }
             if (now - lastStats >= 1.0) {
+                VideoStats vs = src->stats();
                 std::lock_guard<std::mutex> lk(mx);
-                st.capturing = cap.duplicating() || cap.hasFrame();
-                st.frames = frames; st.drops = drops; st.lost = cap.lostCount;
-                st.dropLate = dLate; st.dropEncoder = dEnc; st.dropSlot = dSlot; st.maxQueue = (int)maxWaiting;
-                st.cursorShapes = cap.shapeUpdates; st.cursorMoves = cap.mouseUpdates; st.cursorDraws = cap.cursorDraws;
-                st.cursorType = cap.lastShapeType; st.cursorVisible = cap.cursorVisibleNow();
-                st.convertMs = convN ? convSum / convN * 1000 : 0;
-                st.kbps = enc.rateKbps;
-                st.quality = enc.quality;
+                st.capturing = vs.capturing;
+                st.frames = vs.frames; st.lost = vs.lost;
+                st.dropLate = dLate; st.dropEncoder = vs.dropEncoder; st.dropSlot = vs.dropSlot;
+                st.drops = dLate + vs.dropEncoder + vs.dropSlot;
+                st.maxQueue = vs.maxQueue;
+                st.cursorShapes = vs.cursorShapes; st.cursorMoves = vs.cursorMoves; st.cursorDraws = vs.cursorDraws;
+                st.cursorType = vs.cursorType; st.cursorVisible = vs.cursorVisible;
+                st.convertMs = vs.convertMs;
+                st.kbps = vs.kbps;
+                st.quality = vs.quality;
                 lastStats = now;
             }
             k++;
         }
+        src.reset();
         if (broken) fail(err);
     }
-    CloseHandle(timer);
-    CoUninitialize();
+    platformThreadExit();
 }
 
 void Recorder::audioLoop() {
-    CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+    platformThreadInit();
     {
-        AudioCapture ac;
+        std::unique_ptr<AacEncoder> enc = makeAacEncoder();
         std::string err;
-        if (!ac.initEncoder(err)) {
+        if (!enc->init(AudioTrack::kRate, 2, 192000, err)) {
             logf("audio: %s", err.c_str());
-            CoUninitialize();
+            platformThreadExit();
             return;
         }
         {
             std::lock_guard<std::mutex> lk(mx);
-            aacType = ac.aacType();
+            audioFmt = enc->format();
+            haveAudioFmt = true;
         }
+        std::unique_ptr<AudioSource> src = makeAudioSource();
+        AudioTrack track(*enc);
         std::vector<Packet> out;
         while (running) {
-            WaitForSingleObject(stopEvent, 10);
-            ac.poll(t0, out);
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+            src->poll([&](const float* lr, size_t frames, int rate, double time) { track.add(lr, frames, rate, time, t0); });
+            track.tick(nowSec(), t0, out);
             std::lock_guard<std::mutex> lk(mx);
             for (auto& p : out) {
                 aBytes += p.data.size();
@@ -251,15 +203,15 @@ void Recorder::audioLoop() {
             if (vq.empty()) {   // video not running yet: keep only a few seconds
                 while (aq.size() > 500) { aBytes -= aq.front()->data.size(); aq.pop_front(); }
             }
-            st.audioOn = ac.deviceOpen();
-            st.audioDevice = ac.deviceName;
+            st.audioOn = src->deviceOpen();
+            st.audioDevice = src->deviceName();
         }
     }
-    CoUninitialize();
+    platformThreadExit();
 }
 
 void Recorder::saveLoop() {
-    CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+    platformThreadInit();
     while (running) {
         std::unique_lock<std::mutex> lk(mx);
         cv.wait_for(lk, std::chrono::milliseconds(250), [&] { return !toSave.empty() || !running; });
@@ -280,21 +232,21 @@ void Recorder::saveLoop() {
         }
         for (auto& j : jobs) save(j);
     }
-    CoUninitialize();
+    platformThreadExit();
 }
 
-static std::wstring sanitize(std::wstring s) {
+static std::string sanitize(std::string s) {
     for (auto& c : s)
-        if (c < 32 || wcschr(L"<>:\"/\\|?*", c)) c = L'_';
-    while (!s.empty() && (s.back() == L'.' || s.back() == L' ')) s.pop_back();
-    return s.empty() ? L"Outros" : s;
+        if ((unsigned char)c < 32 || strchr("<>:\"/\\|?*", c)) c = '_';
+    while (!s.empty() && (s.back() == '.' || s.back() == ' ')) s.pop_back();
+    return s.empty() ? "Outros" : s;
 }
 
 void Recorder::save(Job& j) {
     ClipResult r;
     double w0 = nowSec();
     // Frames come out in order (no B-frames): once the cut frame is out, everything before it is too.
-    while (latestVideoPts < j.cut && nowSec() - w0 < 3) Sleep(5);
+    while (latestVideoPts < j.cut && nowSec() - w0 < 3) std::this_thread::sleep_for(std::chrono::milliseconds(5));
     if (cfg.audio) {   // audio trails the clock by ~100 ms
         for (;;) {
             long long last;
@@ -303,12 +255,13 @@ void Recorder::save(Job& j) {
                 last = aq.empty() ? -1 : aq.back()->pts;
             }
             if (last >= j.cut - 213333 || nowSec() - w0 > 1.0) break;
-            Sleep(10);
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
         }
     }
     std::vector<PacketRef> v, a;
     MuxVideoInfo info;
-    ComPtr<IMFMediaType> aType;
+    AudioFormat af;
+    bool withAudioFmt = false;
     long long base = 0;
     {
         std::lock_guard<std::mutex> lk(mx);
@@ -334,32 +287,34 @@ void Recorder::save(Job& j) {
         }
         info.width = encW; info.height = encH; info.fps = cfg.fps;
         info.seqHeader = seqHeader;
-        aType = aacType;
+        af = audioFmt;
+        withAudioFmt = haveAudioFmt;
     }
     if (v.empty()) {
         r.error = "nada gravado ainda";
         j.done(r);
         return;
     }
-    std::wstring dir = cfg.baseFolder() + L"\\" + sanitize(j.folder);
-    SHCreateDirectoryExW(nullptr, dir.c_str(), nullptr);
-    SYSTEMTIME t;
-    GetLocalTime(&t);
-    wchar_t stamp[64];
-    swprintf(stamp, 64, L"%04d.%02d.%02d - %02d.%02d.%02d", t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute, t.wSecond);
-    std::wstring stem = dir + L"\\" + sanitize(j.folder) + L" " + stamp, path = stem + L".mp4";
-    for (int n = 2; GetFileAttributesW(path.c_str()) != INVALID_FILE_ATTRIBUTES; n++) path = stem + L" (" + std::to_wstring(n) + L").mp4";
-    std::wstring tmp = path + L".part";
+    std::string name = sanitize(j.folder);
+    fs::path dir = u8path(cfg.baseFolder()) / u8path(name);
+    std::error_code ec;
+    fs::create_directories(dir, ec);
+    std::string stem = name + " " + localStamp();
+    fs::path path = dir / u8path(stem + ".mp4");
+    for (int n = 2; fs::exists(path, ec); n++) path = dir / u8path(stem + " (" + std::to_string(n) + ").mp4");
+    fs::path tmp = path;
+    tmp += ".part";
     double m0 = nowSec();
-    if (!writeMp4(tmp, info, aType.Get(), v, a, base, r.error)) {
-        DeleteFileW(tmp.c_str());
+    if (!writeMp4(u8str(tmp), info, withAudioFmt ? &af : nullptr, v, a, base, r.error)) {
+        fs::remove(tmp, ec);
         logf("clipe: falhou: %s", r.error.c_str());
         j.done(r);
         return;
     }
-    if (!MoveFileExW(tmp.c_str(), path.c_str(), 0)) {
+    fs::rename(tmp, path, ec);
+    if (ec) {
         r.error = "nao consegui renomear o arquivo";
-        DeleteFileW(tmp.c_str());
+        fs::remove(tmp, ec);
         j.done(r);
         return;
     }
@@ -367,14 +322,13 @@ void Recorder::save(Job& j) {
         std::lock_guard<std::mutex> lk(mx);
         lastCut = j.cut;
     }
-    WIN32_FILE_ATTRIBUTE_DATA fa{};
-    if (GetFileAttributesExW(path.c_str(), GetFileExInfoStandard, &fa))
-        r.bytes = ((long long)fa.nFileSizeHigh << 32) | fa.nFileSizeLow;
+    auto sz = fs::file_size(path, ec);
+    r.bytes = ec ? 0 : (long long)sz;
     r.ok = true;
-    r.path = path;
+    r.path = u8str(path);
     r.seconds = (v.back()->pts + 10000000LL / cfg.fps - base) / 1e7;
     logf("clipe: %s (%.1f s, %.1f MB, %zu frames, %zu pacotes de audio%s), atalho->pronto %.0f ms, mux %.0f ms",
-         narrow(path).c_str(), r.seconds, r.bytes / 1048576.0, v.size(), a.size(), r.joined ? ", emenda exata" : "",
+         r.path.c_str(), r.seconds, r.bytes / 1048576.0, v.size(), a.size(), r.joined ? ", emenda exata" : "",
          (nowSec() - j.asked) * 1000, (nowSec() - m0) * 1000);
     j.done(r);
 }

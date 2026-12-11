@@ -106,10 +106,11 @@ std::string exeDir() {
 
 #else
 
-// CLOCK_MONOTONIC stops while the PC sleeps, so on Linux a wake-up is not a jump at all.
+// CLOCK_BOOTTIME keeps counting while the PC sleeps (CLOCK_MONOTONIC stops), so a wake-up shows up as a clock
+// jump and the recorder starts a fresh buffer, like on Windows: no clip silently joins before and after sleeping.
 double nowSec() {
     timespec ts;
-    clock_gettime(CLOCK_MONOTONIC, &ts);
+    clock_gettime(CLOCK_BOOTTIME, &ts);
     return ts.tv_sec + ts.tv_nsec * 1e-9 + gClockOffset;
 }
 

@@ -327,9 +327,13 @@ int main(int argc, char** argv) {
     if (fs::exists(autostartFile())) writeFileIfChanged(autostartFile(), desktopEntry(true));   // follow the exe if it moved
     ensureShortcut();
     if (!ensureFocusExtension()) {
-        logf("foco: extensao ainda nao carregou (precisa sair e entrar na sessao uma vez)");
-        notify("Lance", "Pra separar os clipes por jogo, saia e entre de novo na sess\xC3\xA3o uma vez "
-                        "(ativa a extens\xC3\xA3o do Lance). At\xC3\xA9 l\xC3\xA1 os clipes v\xC3\xA3o pra pasta Outros.");
+        logf("foco: extensao ainda nao carregou (Wayland: sair e entrar na sessao; X11: Alt+F2, r)");
+        const char* st = getenv("XDG_SESSION_TYPE");
+        bool x11 = st && std::strcmp(st, "x11") == 0;
+        notify("Lance", std::string("Pra separar os clipes por jogo, ") +
+                            (x11 ? "aperte Alt+F2, digite r e Enter (reinicia o GNOME e ativa a extens\xC3\xA3o do Lance). "
+                                 : "saia e entre de novo na sess\xC3\xA3o uma vez (ativa a extens\xC3\xA3o do Lance). ") +
+                            "At\xC3\xA9 l\xC3\xA1 os clipes v\xC3\xA3o pra pasta Outros.");
     }
     buildTray();
     startRecording();

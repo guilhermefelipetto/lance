@@ -1,0 +1,47 @@
+# Builds lance.exe and publishes a GitHub release.
+# Runs when a tag like v1.0.0 is pushed, or by hand (Actions > release > Run workflow) with a tag name.
+name: release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Tag da versão (ex.: v1.0.1)"
+        required: true
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: windows-latest
+    env:
+      TAG: ${{ github.event.inputs.tag || github.ref_name }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build
+        shell: cmd
+        run: call build.bat
+
+      - name: Package
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force dist/lance | Out-Null
+          Copy-Item lance.exe, README.md, LICENSE dist/lance/
+          Compress-Archive -Path dist/lance/* -DestinationPath "dist/lance-$env:TAG-win64.zip"
+
+      - name: Release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $notes = @"
+          Baixe o ``lance-$env:TAG-win64.zip``, extraia numa pasta e abra o ``lance.exe``.
+          O ``lance.ini`` é criado na primeira execução, ao lado do exe. Veja o README para configurar.
+
+          Requer Windows 10/11 e placa de vídeo com encoder H.264 de hardware (testado com NVIDIA/NVENC).
+          "@
+          gh release create $env:TAG "dist/lance-$env:TAG-win64.zip" --title "Lance $env:TAG" --notes $notes --target $env:GITHUB_SHA
